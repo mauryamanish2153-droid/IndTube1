@@ -1625,11 +1625,14 @@ function indTubeIsSafeVideoItem(item) {
 const IND_SUPABASE_URL = 'https://oriimkwtfqcnxvcysdvo.supabase.co';
 const IND_SUPABASE_KEY = 'sb_publishable_1EJnajyF1KjrjuTNRih3Vw_95lCCxBA';
 const indSupabase = window.supabase.createClient(IND_SUPABASE_URL, IND_SUPABASE_KEY);
-// Public browser-side YouTube Data API key. Restrict this key to your HTTPS site in Google Cloud Console.
-let API_KEY = (() => {
-  try { return localStorage.getItem('indtube_youtube_api_key') || 'AIzaSyBCJU4NJKsId4F_klYM5aWBO5ZVR9WF9nA'; }
-  catch (_) { return 'AIzaSyBCJU4NJKsId4F_klYM5aWBO5ZVR9WF9nA'; }
-})();
+// Public browser-side YouTube Data API key. Restrict it to the deployed HTTPS domain.
+// If an older key was saved in this browser and is rejected, retry once with the
+// bundled key so a stale localStorage value cannot permanently break the feed.
+const EMBEDDED_YOUTUBE_API_KEY = 'AIzaSyBCJU4NJKsId4F_klYM5aWBO5ZVR9WF9nA';
+let SAVED_YOUTUBE_API_KEY = '';
+try { SAVED_YOUTUBE_API_KEY = localStorage.getItem('indtube_youtube_api_key') || ''; } catch (_) {}
+let API_KEY = SAVED_YOUTUBE_API_KEY || EMBEDDED_YOUTUBE_API_KEY;
+let API_KEY_SOURCE = SAVED_YOUTUBE_API_KEY ? 'saved' : 'embedded';
 const BASE_URL = "https://www.googleapis.com/youtube/v3";
 
 let currentVideoObj = null;
@@ -1770,6 +1773,7 @@ window.onload = async () => {
 function explainApiError(error) {
   const code = String(error?.message || error || 'unknown').toLowerCase();
   if (code.includes('153')) return 'YouTube Player Error 153: app ko HTTPS website par host karein. Browser referrer policy strict-origin-when-cross-origin rakhein; file:// ya no-referrer mode mein playback nahi chalega.';
+  if (code.includes('api_key_missing')) return 'YouTube API Key नहीं मिली। Google Cloud Console से YouTube Data API v3 की key जोड़ें।';
   if (code.includes('rate_limit_cooldown')) return 'YouTube API ने हाल में requests सीमित की थीं। 1 मिनट बाद दोबारा कोशिश करें।';
   if (code.includes('ratelimitexceeded') || code.includes('userratelimitexceeded')) return 'YouTube API पर बहुत तेज़ requests जा रही हैं। IndTube ने 1 मिनट के लिए requests रोक दी हैं; फिर कोशिश करें।';
   if (code.includes('quota') || code.includes('dailylimit')) return 'YouTube API की आज की quota सीमा पूरी हो गई है। Quota reset होने तक इंतज़ार करें या Google Cloud Console में quota देखें।';
@@ -1830,6 +1834,21 @@ async function youtubeRequest(endpoint, params = {}) {
   youtubeRequestQueue = request.catch(() => {});
   youtubeInflightRequests.set(cacheKey, request);
   try { return await request; }
+  catch (error) {
+    const reason = String(error?.message || error).toLowerCase();
+    const rejectedSavedKey = API_KEY_SOURCE === 'saved' && SAVED_YOUTUBE_API_KEY &&
+      (reason.includes('keyinvalid') || reason.includes('key_invalid') ||
+       reason.includes('invalid api key') || reason.includes('referer') ||
+       reason.includes('accessnotconfigured'));
+    if (rejectedSavedKey && EMBEDDED_YOUTUBE_API_KEY && SAVED_YOUTUBE_API_KEY !== EMBEDDED_YOUTUBE_API_KEY) {
+      API_KEY = EMBEDDED_YOUTUBE_API_KEY;
+      API_KEY_SOURCE = 'embedded';
+      try { Object.keys(sessionStorage).filter(k => k.startsWith('indtube_api_')).forEach(k => sessionStorage.removeItem(k)); } catch (_) {}
+      console.warn('IndTube: saved YouTube API key rejected; retrying with bundled key.');
+      return await youtubeRequest(endpoint, params);
+    }
+    throw error;
+  }
   finally { if (youtubeInflightRequests.get(cacheKey) === request) youtubeInflightRequests.delete(cacheKey); }
 }
 
@@ -2027,9 +2046,7 @@ async function loadMoreVideos(initial = false, requestVersion = feedRequestVersi
     if (requestVersion === feedRequestVersion) {
       console.error('IndTube video feed error:', error);
       const hasVisibleVideos = container.querySelector('.video-card');
-      const friendly = /quota|keyinvalid|key_invalid|invalid api key|referer|accessnotconfigured|403/i.test(String(error?.message || error))
-        ? 'Videos abhi load nahi ho pa rahe. Thodi der baad dobara try karein.'
-        : 'Internet connection check karke dobara try karein.';
+      const friendly = escapeHtml(explainApiError(error));
       const errorBox = `<div class="loader-box feed-retry-notice"><p><strong>${hasVisibleVideos ? 'Aur videos abhi load nahi ho paaye.' : 'Videos abhi load nahi ho paaye.'}</strong></p><p style="max-width:520px;margin:8px auto;color:var(--text-secondary)">${friendly}</p><button class="action-pill" type="button" onclick="retryVideoFeed()">Dobara Koshish Karein</button></div>`;
       // A failed next-page request must never erase videos already displayed.
       if (hasVisibleVideos) {
@@ -2554,6 +2571,8 @@ function setYouTubeApiKey() {
   const key = entered.trim();
   if (!key) { alert('API key खाली है।'); return; }
   API_KEY = key;
+  API_KEY_SOURCE = 'manual';
+  SAVED_YOUTUBE_API_KEY = key;
   try {
     localStorage.setItem('indtube_youtube_api_key', key);
     Object.keys(sessionStorage).filter(k => k.startsWith('indtube_api_')).forEach(k => sessionStorage.removeItem(k));

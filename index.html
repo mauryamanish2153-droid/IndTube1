@@ -1949,7 +1949,7 @@ async function loadSupabaseHomeVideos() {
     const note = document.createElement('p');
     note.className = 'indtube-public-feed-notice';
     note.style.cssText = 'grid-column:1/-1;padding:10px 14px;color:var(--text-secondary);font-size:12px;';
-    note.textContent = 'IndTube uploads abhi load nahi ho paaye. Supabase videos table ki public SELECT policy check karein.';
+    note.textContent = 'IndTube creator uploads abhi load nahi ho paaye. YouTube Home videos isse alag load hote hain.';
     container.prepend(note);
   }
 }
@@ -1962,10 +1962,8 @@ async function fetchYouTubeVideos(query = '', isShorts = false) {
   if (!container) return;
   container.innerHTML = `<div class="loader-box"><div class="spinner"></div><p>${query ? 'Searching IndTube...' : 'Loading Videos...'}</p></div>`;
   await loadMoreVideos(true, requestVersion);
-  // Only add public IndTube uploads on the Home feed, not search results or Shorts.
-  if (!query && !isShorts && requestVersion === feedRequestVersion) {
-    await loadSupabaseHomeVideos();
-  }
+  // Home discovery is YouTube-only. Supabase is reserved for IndTube creator uploads,
+  // Shorts, profiles and upload management; a Supabase RLS failure must never block Home.
 }
 
 async function loadMoreVideos(initial = false, requestVersion = feedRequestVersion) {
@@ -2258,7 +2256,7 @@ function openWatchScreen(videoId, snippet = {}) {
   const player = document.getElementById('mainPlayerContainer');
   if (player) player.innerHTML = `<div class="mini-inline-controls"><span>▶ IndTube में चल रहा है</span><span class="mini-inline-actions"><button type="button" class="mini-close-btn" onclick="event.stopPropagation();stopMiniPlayer()" aria-label="Mini player बंद करें" title="बंद करें">×</button></span></div><button class="indtube-player-collapse" type="button" onclick="(function(){if(history.state?.indtubeWatch){history.back();}else{document.querySelectorAll('.view-section').forEach(x=>x.classList.remove('active'));document.getElementById('homeFeedSection')?.classList.add('active');document.getElementById('topHeader').style.display='flex';document.getElementById('categoryBar').style.display='flex';window.scrollTo({top:0,behavior:'smooth'});}})()" aria-label="Back to video list" title="Back"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="landscape-player-btn" type="button" onclick="toggleIndTubeLandscape()" aria-label="Landscape full screen" title="Landscape Full Screen"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M8 3H3v5 M16 3h5v5 M3 16v5h5 M21 16v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="indtube-center-playpause" type="button" onclick="toggleMainVideoPlayback()" aria-label="Pause video" title="Pause / Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14M17 5v14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></button><button class="indtube-seek-btn indtube-seek-back" type="button" onclick="indtubeSeekLongVideo(-10)" aria-label="10 seconds back" title="10 seconds back"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 10v28M36 10 18 24l18 14z" fill="currentColor" stroke="none"/></svg></button><button class="indtube-seek-btn indtube-seek-forward" type="button" onclick="indtubeSeekLongVideo(10)" aria-label="10 seconds forward" title="10 seconds forward"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M36 10v28M12 10l18 14-18 14z" fill="currentColor" stroke="none"/></svg></button>${snippet.__indtubeSupabase && snippet.video_url
     ? '<video class="indtube-supabase-main-video" controls playsinline preload="auto" style="width:100%;height:100%;display:block;background:#000;object-fit:contain;"></video>'
-    : '<div class="indtube-native-player-empty" style="width:100%;height:100%;min-height:180px;display:flex;align-items:center;justify-content:center;background:#000;color:#fff;text-align:center;padding:20px;">यह वीडियो IndTube के Supabase वीडियो लिंक पर उपलब्ध नहीं है।</div>'}`;
+    : `<iframe class="indtube-youtube-main-player" title="YouTube video player" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&rel=0&enablejsapi=1${origin}" style="width:100%;height:100%;display:block;border:0;background:#000;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`}`;
   // Supabase uploads must use IndTube's native HTML5 player, never a YouTube iframe.
   if (snippet.__indtubeSupabase && snippet.video_url && player) {
     const oldFrame = player.querySelector('iframe');
@@ -5620,44 +5618,9 @@ document.addEventListener('DOMContentLoaded',()=>{const d=channelData();if(d.nam
     return card;
   }
 
-  // Home and search are served only by published IndTube LONG uploads.
-  window.fetchYouTubeVideos = async function(query='', isShorts=false){
-    const container=document.getElementById('feedContainer');
-    if(!container) return;
-    if(typeof resetFeedState==='function') resetFeedState(query||'',isShorts?'shorts':'home');
-    const version=(typeof feedRequestVersion==='number')?++feedRequestVersion:1;
-    if(typeof hasMoreVideos!=='undefined') hasMoreVideos=false;
-    if(typeof nextPageToken!=='undefined') nextPageToken='';
-    container.innerHTML='<div class="loader-box"><div class="spinner"></div><p>IndTube videos लोड हो रहे हैं...</p></div>';
-    try{
-      if(isShorts){ if(typeof window.openShortsMode==='function') return window.openShortsMode(); return; }
-      const client=sb();
-      if(!client) throw new Error('Supabase client initialize nahi hua');
-      let request=client.from('videos').select('id,user_id,channel_name,title,description,video_url,thumbnail_url,video_type,created_at,views_count').eq('status','published').eq('video_type','long').order('created_at',{ascending:false}).limit(1000);
-      const q=safeText(query);
-      if(q) request=request.ilike('title',`%${q.replace(/[%_]/g,'')}%`);
-      const {data,error}=await request;
-      if(error) throw error;
-      if(version!==feedRequestVersion) return;
-      container.innerHTML='';
-      let feedRows=(data||[]).filter(row=>row?.id&&row?.video_url);
-      // Randomize only the fresh Home batch on app launch; searches keep their query order.
-      if(!q){
-        for(let i=feedRows.length-1;i>0;i--){
-          const j=Math.floor(Math.random()*(i+1));
-          [feedRows[i],feedRows[j]]=[feedRows[j],feedRows[i]];
-        }
-      }
-      feedRows.forEach(row=>container.appendChild(makeLongCard(row)));
-      container.dataset.indtubeLoaded='1';
-      if(!container.children.length) showEmpty(container,q?'इस खोज में कोई Long Video नहीं मिला।':'अभी कोई Long Video उपलब्ध नहीं है।');
-    }catch(error){
-      console.error('IndTube Long feed error:',error);
-      showEmpty(container,'IndTube वीडियो लोड नहीं हो पाए। इंटरनेट और Supabase की public SELECT policy जाँचें।');
-    }
-  };
-  window.loadMoreVideos = async function(){ return false; };
-  window.retryVideoFeed = function(){ return window.fetchYouTubeVideos(currentQuery||'',false); };
+  // IMPORTANT: Do not override fetchYouTubeVideos or loadMoreVideos here.
+  // The original YouTube Data API loader above is the Home/Search source.
+  // Supabase creator uploads are loaded only in their dedicated upload views.
 
   // Replace the existing YouTube iframe in the watch page with the uploaded Supabase file.
   const originalOpenWatch=window.openWatchScreen;

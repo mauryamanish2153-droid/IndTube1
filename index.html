@@ -1202,6 +1202,57 @@ function indTubeIsSafeVideoItem(item) {
 }
 
 </style>
+
+<style id="indtube-final-mobile-smoothness-fix">
+/* Low-overhead mobile rendering: retain the glass styling while avoiding large repaint regions. */
+@media (max-width: 700px) {
+  html { scroll-behavior: auto !important; }
+  body { -webkit-overflow-scrolling: touch; }
+  .top-header, .category-bar, .bottom-nav {
+    -webkit-backdrop-filter: blur(2px) !important;
+    backdrop-filter: blur(2px) !important;
+  }
+  .video-card, .short-shelf-card, .nav-item, .short-action-btn {
+    transform: none !important;
+    animation: none !important;
+  }
+  /* Apply off-screen rendering per card, not to the whole feed grid. */
+  .feed-container {
+    content-visibility: visible !important;
+    contain: layout style;
+    gap: 16px;
+  }
+  .feed-container > .video-card {
+    content-visibility: auto;
+    contain: layout paint style;
+    contain-intrinsic-size: auto 290px;
+    box-shadow: none !important;
+    transition: none !important;
+  }
+  .feed-container .thumbnail-box img {
+    display: block;
+    backface-visibility: hidden;
+  }
+  img[loading="lazy"] { content-visibility: auto; }
+}
+/* Keep gesture handling native and avoid scroll-blocking transitions. */
+.feed-container, .shorts-carousel-row, .category-bar {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+@media (hover: none) and (max-width: 700px) {
+  .feed-container .video-card:hover { transform: none !important; }
+  .feed-container .video-card:active { transform: none !important; }
+  .feed-container .video-card,
+  .feed-container .video-card * {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+</style>
 </head>
 <body>
 
@@ -1900,7 +1951,7 @@ async function loadSupabaseHomeVideos() {
       thumb.className = 'thumbnail-box';
       if (v.thumbnail_url) {
         const img = document.createElement('img');
-        img.src = v.thumbnail_url; img.alt = v.title || 'IndTube video'; img.loading = 'lazy';
+        img.src = v.thumbnail_url; img.alt = v.title || 'IndTube video'; img.loading = 'lazy'; img.decoding = 'async';
         thumb.appendChild(img);
       } else {
         thumb.style.cssText = 'display:flex;align-items:center;justify-content:center;background:#202020;color:#fff;font-size:42px;';
@@ -2110,7 +2161,7 @@ function renderFeedCards(items, targetContainerId, append = false) {
     card.onclick = () => openWatchScreen(videoId, snippet);
     const img = getThumb(snippet);
     card.innerHTML = `
-      <div class="thumbnail-box"><img src="${escapeHtml(img)}" alt="${escapeHtml(snippet.title)}" loading="lazy">${snippet.contentDetails?.duration ? `<span class="video-duration-badge">${formatIndTubeVideoDuration(snippet.contentDetails.duration)}</span>` : `<span class="video-duration-badge" data-duration-video-id="${escapeHtml(videoId)}" style="display:none"></span>`}</div>
+      <div class="thumbnail-box"><img src="${escapeHtml(img)}" alt="${escapeHtml(snippet.title)}" loading="lazy" decoding="async">${snippet.contentDetails?.duration ? `<span class="video-duration-badge">${formatIndTubeVideoDuration(snippet.contentDetails.duration)}</span>` : `<span class="video-duration-badge" data-duration-video-id="${escapeHtml(videoId)}" style="display:none"></span>`}</div>
       <div class="video-details">
         <div class="channel-avatar" data-channel-id="${escapeHtml(snippet.channelId || '')}">${escapeHtml((snippet.channelTitle || 'U')[0])}</div>
         <div class="meta-info">
@@ -2851,15 +2902,26 @@ async function restoreIndTubeNativeAuthCallback(rawUrl) {
 }
 
 async function routeIndTubeAppAtStartup() {
+  // Home is the public landing page. Login is only requested when a protected
+  // action (upload, subscribe, account changes, etc.) actually needs an account.
+  // A missing/expired session must never redirect the app launch to the You/Login tab.
   try {
     await restoreIndTubeNativeAuthCallback();
+  } catch (error) {
+    console.warn('IndTube auth callback restore skipped:', error);
+  }
+
+  try {
     const { data, error } = await indSupabase.auth.getSession();
     if (error) throw error;
-    switchTab(data?.session?.user ? 'home' : 'you');
+    if (typeof updateUserUI === 'function') updateUserUI(data?.session || null);
   } catch (error) {
-    console.warn('Startup login check failed:', error);
-    switchTab('you');
+    console.warn('IndTube startup session check failed; opening Home:', error);
+    if (typeof updateUserUI === 'function') updateUserUI(null);
   }
+
+  // Always land on Home whether signed in or signed out.
+  switchTab('home');
 }
 
 function installIndTubeNativeAuthHooks() {
@@ -5220,7 +5282,7 @@ document.addEventListener('DOMContentLoaded',()=>{const d=channelData();if(d.nam
    if(seek&&duration>0){const pct=Math.max(0,Math.min(100,current/duration*100));seek.style.setProperty('--seek-progress',pct+'%');seek.setAttribute('aria-valuenow',String(Math.round(pct)));seek.setAttribute('aria-valuetext',fmtTime(current)+' of '+fmtTime(duration));}
  }
  const obs=new MutationObserver(()=>{const f=document.querySelector('#mainPlayerContainer iframe');if(f && f!==boundFrame){ytPlayer=null;boundFrame=null;loadAPI();}ensureTimeDisplay();});
- function start(){const p=document.getElementById('mainPlayerContainer');if(p){obs.observe(p,{childList:true,subtree:true});ensureTimeDisplay();loadAPI();setInterval(updateTimeDisplay,250);p.addEventListener('timeupdate',updateTimeDisplay,true);p.addEventListener('loadedmetadata',updateTimeDisplay,true);}}
+ function start(){const p=document.getElementById('mainPlayerContainer');if(p){obs.observe(p,{childList:true,subtree:true});ensureTimeDisplay();loadAPI();setInterval(updateTimeDisplay,1000);p.addEventListener('timeupdate',updateTimeDisplay,true);p.addEventListener('loadedmetadata',updateTimeDisplay,true);}}
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
 </script>
@@ -6134,7 +6196,11 @@ document.addEventListener('DOMContentLoaded',()=>{const d=channelData();if(d.nam
     window.showCurrentShort=wrapped;
   }
   bindOpenWatch();bindShortRenderer();
-  setInterval(()=>{bindOpenWatch();bindShortRenderer();},500);
+  // Bind once after every script has installed its final player functions.
+  // A permanent 500ms polling loop was repeatedly checking and wrapping them.
+  const bindFinalHandlers=()=>{bindOpenWatch();bindShortRenderer();};
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',bindFinalHandlers,{once:true});
+  else queueMicrotask(bindFinalHandlers);
   document.addEventListener('DOMContentLoaded',()=>{bindOpenWatch();bindShortRenderer();if(currentVideoObj?.id)refreshLong(currentVideoObj.id);const id=currentShortId();if(id)refreshShort(id);});
 })();
 </script>
@@ -6190,7 +6256,17 @@ document.addEventListener('DOMContentLoaded',()=>{const d=channelData();if(d.nam
   }
   document.addEventListener('DOMContentLoaded',()=>{sync();setTimeout(sync,1500);setTimeout(sync,5000);});
   if(window.indSupabase?.auth?.onAuthStateChange)window.indSupabase.auth.onAuthStateChange(()=>setTimeout(sync,250));
-  setInterval(patchCurrent,500);
+  // Update creator labels only when the visible Shorts/watch content changes.
+  const patchVisibleLabels=()=>{patchCurrent();};
+  ['showCurrentShort','nextShort','prevShort','openShortsMode','openWatchScreen'].forEach(name=>{
+    const original=window[name];
+    if(typeof original==='function' && !original.__indtubeCreatorLabelEvent){
+      const wrapped=function(){const result=original.apply(this,arguments);requestAnimationFrame(patchVisibleLabels);return result;};
+      wrapped.__indtubeCreatorLabelEvent=true;window[name]=wrapped;
+    }
+  });
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',patchVisibleLabels,{once:true});
+  else requestAnimationFrame(patchVisibleLabels);
 })();
 </script>
 
@@ -6219,6 +6295,318 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, #app::-webkit-scrollbar,
   display: none !important;
 }
 </style>
+
+
+<script id="indtube-watch-recommendations-recovery">
+/*
+ * Watch-page recovery:
+ * - IndTube uploads remain Supabase-first.
+ * - External YouTube videos use YouTube search for related videos.
+ * - If the Supabase Shorts shelf is empty/unavailable, show short-duration
+ *   YouTube recommendations as a fallback.
+ * - No database rows are created, modified, or fabricated.
+ */
+(function () {
+  'use strict';
+
+  const db = () => window.indSupabase || (typeof indSupabase !== 'undefined' ? indSupabase : null);
+  const safe = value => String(value ?? '');
+  const escText = value => safe(value).replace(/[&<>"']/g, ch => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[ch]));
+  const idOf = item => {
+    if (typeof getVideoId === 'function') return getVideoId(item);
+    return item?.id?.videoId || item?.id || '';
+  };
+  const thumbOf = item => item?.snippet?.thumbnails?.medium?.url ||
+    item?.snippet?.thumbnails?.high?.url ||
+    item?.snippet?.thumbnails?.default?.url ||
+    item?.thumbnail_url || '';
+  const showMessage = (container, message, retry) => {
+    if (!container) return;
+    container.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:12px;color:var(--text-secondary);font-size:13px;';
+    const text = document.createElement('p');
+    text.textContent = message;
+    wrap.appendChild(text);
+    if (retry) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'action-pill';
+      button.textContent = 'फिर कोशिश करें';
+      button.style.marginTop = '9px';
+      button.addEventListener('click', retry);
+      wrap.appendChild(button);
+    }
+    container.appendChild(wrap);
+  };
+
+  function renderSupabaseLongRows(container, rows) {
+    container.innerHTML = '';
+    rows.forEach(row => {
+      const card = document.createElement('article');
+      card.className = 'video-card indtube-uploaded-video-card';
+      card.style.cursor = 'pointer';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'thumbnail-box';
+      if (row.thumbnail_url) {
+        const img = document.createElement('img');
+        img.src = row.thumbnail_url;
+        img.alt = row.title || 'IndTube video';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        thumb.appendChild(img);
+      } else {
+        thumb.textContent = '▶';
+        thumb.style.cssText = 'display:grid;place-items:center;color:white;font-size:36px;background:#202020;';
+      }
+
+      const details = document.createElement('div');
+      details.className = 'video-details';
+      const avatar = document.createElement('div');
+      avatar.className = 'channel-avatar';
+      const creator = row.channel_name || row.creator_name || 'IndTube Creator';
+      avatar.textContent = creator.replace(/^@/, '').slice(0, 1).toUpperCase() || 'I';
+      if (row.user_id) {
+        avatar.dataset.userId = String(row.user_id);
+        window.indTubeLoadPublicAvatar?.(avatar, String(row.user_id));
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'meta-info';
+      const title = document.createElement('h3');
+      title.textContent = row.title || 'IndTube Video';
+      const line = document.createElement('p');
+      const views = Number(row.views_count ?? row.view_count ?? row.views ?? 0) || 0;
+      line.textContent = `${creator} • ${views.toLocaleString('en-IN')} views`;
+      meta.append(title, line);
+      details.append(avatar, meta);
+      card.append(thumb, details);
+
+      card.addEventListener('click', () => {
+        const snippet = {
+          title: row.title || 'IndTube Video',
+          description: row.description || '',
+          channelTitle: creator,
+          channel_name: creator,
+          channelId: row.user_id || '',
+          user_id: row.user_id || '',
+          publishedAt: row.created_at || '',
+          created_at: row.created_at || '',
+          viewCount: views,
+          thumbnails: row.thumbnail_url ? { high: { url: row.thumbnail_url } } : {},
+          video_url: row.video_url,
+          __indtubeSupabase: true
+        };
+        window.openWatchScreen?.(String(row.id), snippet);
+      });
+      container.appendChild(card);
+    });
+  }
+
+  function renderYouTubeShortFallback(container, items) {
+    container.innerHTML = '';
+    items.forEach(item => {
+      const videoId = idOf(item);
+      if (!videoId || !item?.snippet) return;
+      const card = document.createElement('div');
+      card.className = 'short-shelf-card';
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+
+      const img = document.createElement('img');
+      img.alt = item.snippet.title || 'Short video';
+      img.loading = 'lazy';
+      img.src = thumbOf(item);
+      img.onerror = () => { img.style.display = 'none'; };
+      const info = document.createElement('div');
+      info.className = 'short-shelf-info';
+      const title = document.createElement('h4');
+      title.textContent = item.snippet.title || 'Short video';
+      const creator = document.createElement('span');
+      creator.textContent = item.snippet.channelTitle || 'YouTube';
+      info.append(title, creator);
+      card.append(img, info);
+
+      const open = () => window.openWatchScreen?.(videoId, item.snippet);
+      card.addEventListener('click', open);
+      card.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open();
+        }
+      });
+      container.appendChild(card);
+    });
+  }
+
+  let shortsShelfToken = 0;
+  window.loadHorizontalShortsShelf = async function (videoTitle = '') {
+    const container = document.getElementById('shortsCarouselContainer');
+    const section = document.getElementById('shortsShelfSection');
+    if (!container || !section) return;
+    const token = ++shortsShelfToken;
+    section.style.display = '';
+    showMessage(container, 'IndTube Shorts लोड हो रहे हैं…');
+
+    let supabaseError = null;
+    try {
+      const client = db();
+      if (!client) throw new Error('Supabase client उपलब्ध नहीं है');
+      const result = await client.from('videos')
+        .select('*')
+        .eq('status', 'published')
+        .eq('video_type', 'short')
+        .order('created_at', { ascending: false })
+        .limit(20);
+      if (result.error) throw result.error;
+      if (token !== shortsShelfToken) return;
+
+      const rows = (result.data || []).filter(row => row?.id && row?.video_url);
+      if (rows.length) {
+        container.innerHTML = '';
+        rows.forEach(row => {
+          const card = document.createElement('div');
+          card.className = 'short-shelf-card';
+          card.tabIndex = 0;
+          card.setAttribute('role', 'button');
+
+          const img = document.createElement('img');
+          img.alt = row.title || 'IndTube Short';
+          img.loading = 'lazy';
+          if (row.thumbnail_url) {
+            img.src = row.thumbnail_url;
+            img.onerror = () => { img.style.display = 'none'; };
+          } else img.style.display = 'none';
+
+          const info = document.createElement('div');
+          info.className = 'short-shelf-info';
+          const title = document.createElement('h4');
+          title.textContent = row.title || 'IndTube Short';
+          const creator = document.createElement('span');
+          creator.textContent = row.channel_name || row.creator_name || 'IndTube Creator';
+          info.append(title, creator);
+          card.append(img, info);
+
+          const open = () => window.openShortsMode?.(String(row.id));
+          card.addEventListener('click', open);
+          card.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              open();
+            }
+          });
+          container.appendChild(card);
+        });
+        return;
+      }
+    } catch (error) {
+      supabaseError = error;
+      console.warn('IndTube Shorts shelf Supabase request failed:', error);
+    }
+
+    // Public YouTube fallback prevents an empty shelf when no IndTube Shorts
+    // have been published yet or the Supabase read policy rejects the request.
+    try {
+      if (typeof youtubeRequest !== 'function') throw new Error('YouTube loader उपलब्ध नहीं है');
+      const cleanTitle = safe(videoTitle || window.currentVideoObj?.snippet?.title).trim().slice(0, 65);
+      const query = cleanTitle ? `${cleanTitle} shorts` : 'popular shorts India';
+      const data = await youtubeRequest('search', {
+        part: 'snippet',
+        maxResults: 12,
+        q: query,
+        type: 'video',
+        videoDuration: 'short',
+        regionCode: 'IN'
+      });
+      if (token !== shortsShelfToken) return;
+      const items = (data.items || []).filter(item => idOf(item) && item.snippet);
+      if (items.length) {
+        renderYouTubeShortFallback(container, items);
+      } else {
+        showMessage(container, 'अभी IndTube या YouTube पर Shorts उपलब्ध नहीं हैं।', () => window.loadHorizontalShortsShelf(videoTitle));
+      }
+    } catch (error) {
+      if (token !== shortsShelfToken) return;
+      console.error('Shorts fallback failed:', supabaseError || error);
+      showMessage(container, 'Shorts लोड नहीं हो पाए। Internet या YouTube API Key जाँचें।', () => window.loadHorizontalShortsShelf(videoTitle));
+    }
+  };
+
+  let relatedToken = 0;
+  window.fetchRelatedVideos = async function (query = '') {
+    const container = document.getElementById('relatedFeedContainer');
+    if (!container) return;
+    const token = ++relatedToken;
+    const selected = window.currentVideoObj || (typeof currentVideoObj !== 'undefined' ? currentVideoObj : null);
+    const selectedId = safe(selected?.id);
+    const snippet = selected?.snippet || {};
+    const selectedIsIndTube = !!snippet.__indtubeSupabase;
+    showMessage(container, 'Related videos लोड हो रहे हैं…');
+
+    // For an IndTube upload, first recommend other published IndTube long videos.
+    if (selectedIsIndTube) {
+      try {
+        const client = db();
+        if (!client) throw new Error('Supabase client उपलब्ध नहीं है');
+        const result = await client.from('videos')
+          .select('*')
+          .eq('status', 'published')
+          .eq('video_type', 'long')
+          .order('created_at', { ascending: false })
+          .limit(40);
+        if (result.error) throw result.error;
+        if (token !== relatedToken || safe((window.currentVideoObj || currentVideoObj)?.id) !== selectedId) return;
+
+        const selectedUrl = safe(snippet.video_url).split('?')[0].replace(/\/$/, '');
+        const selectedTitle = safe(snippet.title).trim().toLowerCase();
+        const rows = (result.data || []).filter(row => {
+          if (!row?.id || !row?.video_url || safe(row.id) === selectedId) return false;
+          if (selectedUrl && safe(row.video_url).split('?')[0].replace(/\/$/, '') === selectedUrl) return false;
+          if (selectedTitle && safe(row.title).trim().toLowerCase() === selectedTitle) return false;
+          return true;
+        });
+        if (rows.length) {
+          renderSupabaseLongRows(container, rows);
+          return;
+        }
+      } catch (error) {
+        console.warn('IndTube related videos query failed; trying public fallback:', error);
+      }
+    }
+
+    // YouTube watch pages (and empty IndTube recommendations) use real public
+    // YouTube search results, rather than trying to query IndTube UUIDs on YouTube.
+    try {
+      if (typeof youtubeRequest !== 'function') throw new Error('YouTube loader उपलब्ध नहीं है');
+      const title = safe(query || snippet.title).trim().slice(0, 90);
+      const channel = safe(snippet.channelTitle || snippet.channel_name).trim();
+      const searchQuery = [title, channel].filter(Boolean).join(' ');
+      if (!searchQuery) throw new Error('Search query उपलब्ध नहीं है');
+      const data = await youtubeRequest('search', {
+        part: 'snippet',
+        maxResults: 16,
+        q: searchQuery,
+        type: 'video',
+        regionCode: 'IN'
+      });
+      if (token !== relatedToken || safe((window.currentVideoObj || currentVideoObj)?.id) !== selectedId) return;
+      const items = (data.items || []).filter(item => idOf(item) && item.snippet && idOf(item) !== selectedId);
+      if (items.length && typeof renderFeedCards === 'function') {
+        renderFeedCards(items, 'relatedFeedContainer');
+      } else {
+        showMessage(container, 'अभी मिलते-जुलते Long Videos नहीं मिले।', () => window.fetchRelatedVideos(query));
+      }
+    } catch (error) {
+      if (token !== relatedToken) return;
+      console.error('Related videos fallback failed:', error);
+      showMessage(container, 'Related videos लोड नहीं हो पाए। Internet या YouTube API Key जाँचें।', () => window.fetchRelatedVideos(query));
+    }
+  };
+})();
+</script>
 
 </body>
 </html>
@@ -6270,7 +6658,7 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, #app::-webkit-scrollbar,
  display:flex!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;
  position:absolute!important;top:0!important;left:0!important;right:0!important;height:36px!important;min-height:36px!important;
  z-index:2002!important;align-items:center!important;justify-content:flex-end!important;padding:3px 7px!important;
- background:rgba(0,0,0,.82)!important;cursor:move!important;touch-action:none!important;
+ background:transparent!important;cursor:move!important;touch-action:none!important;
 }
 #watchSection.mini-mode #mainPlayerContainer .mini-inline-controls>span:first-child{display:none!important;}
 #watchSection.mini-mode #mainPlayerContainer .mini-inline-actions{display:flex!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;margin-left:auto!important;}
@@ -8275,8 +8663,8 @@ html[data-short-direction="down"] .shorts-comment-footer.indtube-short-ui-enter 
   document.addEventListener('DOMContentLoaded',()=>setTimeout(render,100));
   setTimeout(render,100);
   window.addEventListener('storage',render);
-  // Refresh labels periodically in case the app changes the current Short without a global event.
-  setInterval(render,700);
+  // Render on real interactions/navigation instead of waking the UI every 700ms.
+  // This avoids continuous DOM writes while the user is scrolling or watching.
 })();
 </script>
 
@@ -8419,3 +8807,183 @@ html[data-short-direction="down"] .shorts-comment-footer.indtube-short-ui-enter 
 })();
 
 </script>
+
+
+
+<!-- IndTube Premium Glassmorphism UI: visual-only layer; existing app logic preserved -->
+<style id="indtube-premium-glassmorphism">
+:root {
+  --glass-bg: rgba(22, 27, 39, .70);
+  --glass-bg-strong: rgba(17, 21, 31, .86);
+  --glass-line: rgba(255,255,255,.14);
+  --glass-highlight: rgba(255,255,255,.10);
+  --glass-shadow: 0 12px 34px rgba(0,0,0,.28);
+}
+html {
+  background: #10131c;
+}
+body {
+  background:
+    radial-gradient(ellipse at 8% 0%, rgba(255,153,51,.13), transparent 34%),
+    radial-gradient(ellipse at 94% 36%, rgba(64,113,180,.17), transparent 38%),
+    radial-gradient(ellipse at 48% 100%, rgba(19,136,8,.10), transparent 38%),
+    linear-gradient(145deg, #0b0e15 0%, #171b28 48%, #101923 100%) !important;
+  background-attachment: scroll !important;
+}
+.top-header {
+  background: rgba(13,16,25,.76) !important;
+  border-bottom: 1px solid rgba(255,255,255,.13) !important;
+  box-shadow: 0 8px 28px rgba(0,0,0,.18) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
+  backdrop-filter: blur(14px) saturate(155%) !important;
+}
+.category-bar {
+  background: rgba(17,21,31,.70) !important;
+  border-bottom: 1px solid rgba(255,255,255,.07);
+  -webkit-backdrop-filter: blur(12px) saturate(145%) !important;
+  backdrop-filter: blur(12px) saturate(145%) !important;
+}
+.header-search input {
+  color: #fff !important;
+  background: rgba(255,255,255,.075) !important;
+  border: 1px solid rgba(255,255,255,.16) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07);
+}
+.header-search input:focus {
+  background: rgba(255,255,255,.11) !important;
+  border-color: rgba(255,153,51,.72) !important;
+  box-shadow: 0 0 0 3px rgba(255,153,51,.12) !important;
+}
+.chip {
+  background: rgba(255,255,255,.075) !important;
+  border: 1px solid rgba(255,255,255,.12) !important;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.chip.active {
+  color: #171923 !important;
+  background: linear-gradient(135deg,#ffe0bd,#fff,#d7f1d2) !important;
+  border-color: rgba(255,255,255,.72) !important;
+}
+.video-card, .channel-row-card, .comments-section, .user-card,
+.setting-group, .list-item, .modal-card, .bottom-sheet,
+.video-description-panel, .short-comments-panel {
+  background: linear-gradient(145deg, rgba(255,255,255,.105), rgba(255,255,255,.045)) !important;
+  border: 1px solid var(--glass-line) !important;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight) !important;
+  -webkit-backdrop-filter: blur(9px) saturate(135%) !important;
+  backdrop-filter: blur(9px) saturate(135%) !important;
+}
+.video-card {
+  border-radius: 16px !important;
+  overflow: hidden;
+}
+.thumbnail-box {
+  background: linear-gradient(135deg,rgba(255,153,51,.12),rgba(65,105,160,.16),rgba(19,136,8,.10)) !important;
+}
+.action-pill, .sheet-option, .short-more-btn, .shorts-back-btn {
+  background: rgba(255,255,255,.09) !important;
+  border: 1px solid rgba(255,255,255,.14) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+}
+.action-pill:hover, .action-pill.active {
+  background: rgba(255,255,255,.17) !important;
+  border-color: rgba(255,255,255,.28) !important;
+}
+.subscribe-btn {
+  background: linear-gradient(135deg,#ffb15e,#ff9933) !important;
+  color: #17120c !important;
+  box-shadow: 0 5px 18px rgba(255,153,51,.22);
+}
+.subscribe-btn.subscribed {
+  background: rgba(255,255,255,.12) !important;
+  color: #fff !important;
+  border: 1px solid rgba(255,255,255,.20) !important;
+  box-shadow: none;
+}
+.bottom-nav {
+  background: rgba(12,15,23,.76) !important;
+  border: 1px solid rgba(255,255,255,.15) !important;
+  border-bottom: 0 !important;
+  box-shadow: 0 -10px 34px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.09) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  backdrop-filter: blur(16px) saturate(160%) !important;
+}
+.nav-item.active {
+  color: #ffb15e !important;
+}
+.nav-item.create-btn .nav-icon {
+  background: linear-gradient(145deg,rgba(255,153,51,.25),rgba(255,255,255,.12),rgba(19,136,8,.20)) !important;
+  border: 1px solid rgba(255,255,255,.22) !important;
+  box-shadow: 0 5px 20px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.14);
+}
+.sub-dropdown, .short-more-menu, .search-suggestions {
+  background: rgba(24,28,39,.94) !important;
+  border: 1px solid rgba(255,255,255,.16) !important;
+  box-shadow: 0 14px 38px rgba(0,0,0,.42) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(150%) !important;
+  backdrop-filter: blur(16px) saturate(150%) !important;
+}
+.bottom-sheet-overlay, .modal-overlay {
+  background: rgba(3,5,10,.64) !important;
+}
+.modal-card, .bottom-sheet {
+  background: rgba(25,29,41,.94) !important;
+}
+.shorts-comment-footer {
+  background: rgba(12,15,23,.82) !important;
+  border-top: 1px solid rgba(255,255,255,.12);
+  -webkit-backdrop-filter: blur(12px) saturate(140%) !important;
+  backdrop-filter: blur(12px) saturate(140%) !important;
+}
+.shorts-comment-input, .short-comments-compose input,
+.add-comment-box input, .modal-card input {
+  background: rgba(255,255,255,.085) !important;
+  border: 1px solid rgba(255,255,255,.15) !important;
+}
+.icon-btn, .nav-item, .action-pill, .chip, .subscribe-btn,
+.sheet-option, .short-action-btn {
+  transition: background-color .18s ease, border-color .18s ease,
+              opacity .18s ease, transform .18s ease !important;
+}
+.icon-btn:active, .action-pill:active, .chip:active,
+.sheet-option:active, .subscribe-btn:active {
+  transform: scale(.97);
+}
+body.light-theme {
+  background:
+    radial-gradient(ellipse at 8% 0%, rgba(255,153,51,.12), transparent 35%),
+    radial-gradient(ellipse at 92% 85%, rgba(19,136,8,.09), transparent 38%),
+    linear-gradient(145deg,#eef1f7,#e5eaf2 55%,#f4f5f8) !important;
+}
+body.light-theme .top-header,
+body.light-theme .category-bar,
+body.light-theme .bottom-nav {
+  background: rgba(248,250,255,.78) !important;
+  border-color: rgba(20,30,50,.12) !important;
+}
+body.light-theme .video-card,
+body.light-theme .channel-row-card,
+body.light-theme .comments-section,
+body.light-theme .user-card,
+body.light-theme .setting-group,
+body.light-theme .list-item {
+  background: rgba(255,255,255,.70) !important;
+  border-color: rgba(20,30,50,.12) !important;
+  box-shadow: 0 10px 28px rgba(30,45,70,.10), inset 0 1px 0 rgba(255,255,255,.9) !important;
+}
+@media (max-width: 600px) {
+  .top-header { -webkit-backdrop-filter: blur(10px) saturate(140%) !important; backdrop-filter: blur(10px) saturate(140%) !important; }
+  .bottom-nav { -webkit-backdrop-filter: blur(12px) saturate(145%) !important; backdrop-filter: blur(12px) saturate(145%) !important; }
+  .video-card, .channel-row-card, .comments-section, .user-card,
+  .setting-group, .list-item {
+    -webkit-backdrop-filter: blur(6px) saturate(120%) !important;
+    backdrop-filter: blur(6px) saturate(120%) !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn, .nav-item, .action-pill, .chip, .subscribe-btn,
+  .sheet-option, .short-action-btn { transition: none !important; }
+}
+</style>
+
